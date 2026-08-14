@@ -4,6 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Gestion Association — FASSO YIRIWA</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#166534">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <style>
 /* =========================================================
    GESTION ASSOCIATION — Thème "FASSO YIRIWA" (vert & or)
@@ -624,6 +628,7 @@ tbody tr:hover{background:#f7f9f7;}
       <button class="nav-btn" data-section="badges" onclick="navigate('badges')"><span>🏷️</span> Badges</button>
       <button class="nav-btn" data-section="reunions" onclick="navigate('reunions')"><span>📝</span> Réunions & PV</button>
       <button class="nav-btn" data-section="evenements" onclick="navigate('evenements')"><span>📅</span> Événements</button>
+      <button class="nav-btn" data-section="communication" onclick="navigate('communication')"><span>📣</span> Communication</button>
       <button class="nav-btn" data-section="statistiques" onclick="navigate('statistiques')"><span>📉</span> Statistiques</button>
       <button class="nav-btn" data-section="journal" onclick="navigate('journal')"><span>🕒</span> Journal d'activité</button>
       <button class="nav-btn" data-section="rapports" onclick="navigate('rapports')"><span>📈</span> Rapports</button>
@@ -698,6 +703,7 @@ tbody tr:hover{background:#f7f9f7;}
 
 <script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-auth-compat.js"></script>
 <script>
 /* =========================================================
    GESTION ASSOCIATION - Application locale (localStorage)
@@ -717,6 +723,8 @@ const firebaseConfig = {
 let fbEnabled = false;
 let fbMembresRef = null;
 let fbUtilisateursRef = null;
+let fbAdhesionsRef = null, fbCotisationsRef = null, fbSpecialesRef = null, fbDonsRef = null,
+    fbDepensesRef = null, fbBureauRef = null, fbEvenementsRef = null, fbReunionsRef = null;
 let fbSyncStarted = false;
 let currentUserPermissions = []; // 'all' (accès total) ou tableau de sections modifiables, ex: ['membres','dons']
 let currentUserName = '';
@@ -725,14 +733,35 @@ try{
     firebase.initializeApp(firebaseConfig);
     fbMembresRef = firebase.database().ref('membres');
     fbUtilisateursRef = firebase.database().ref('utilisateurs');
+    fbAdhesionsRef = firebase.database().ref('adhesions');
+    fbCotisationsRef = firebase.database().ref('cotisations');
+    fbSpecialesRef = firebase.database().ref('cotisationsSpeciales');
+    fbDonsRef = firebase.database().ref('dons');
+    fbDepensesRef = firebase.database().ref('depenses');
+    fbBureauRef = firebase.database().ref('bureau');
+    fbEvenementsRef = firebase.database().ref('evenements');
+    fbReunionsRef = firebase.database().ref('reunions');
     fbEnabled = true;
   }
 }catch(e){ console.error('Firebase non disponible — mode local uniquement.', e); fbEnabled = false; }
 
+/* Connexion anonyme obligatoire avant tout accès aux données (voir database.rules.json).
+   Empêche la lecture/écriture directe de la base par quelqu'un qui aurait juste l'adresse
+   technique, sans passer par l'application. N'affecte pas les codes PIN internes. */
+let fbAuthReady = Promise.resolve();
+if(fbEnabled){
+  fbAuthReady = new Promise(resolve=>{
+    firebase.auth().signInAnonymously().catch(e=>{
+      console.error('Connexion Firebase anonyme échouée — synchro désactivée pour cette session.', e);
+      fbEnabled = false;
+    }).finally(resolve);
+  });
+}
+
 const SECTIONS_MODIFIABLES = {
   membres:'Membres', bureau:'Bureau exécutif', adhesions:'Adhésions', cotisations:'Cotisations mensuelles',
   speciales:'Cotisations spéciales', dons:'Dons', depenses:'Dépenses',
-  reunions:'Réunions & PV', evenements:'Événements', parametres:'Paramètres'
+  reunions:'Réunions & PV', evenements:'Événements', communication:'Communication', parametres:'Paramètres'
 };
 function canEdit(section){
   return currentUserPermissions==='all' || (Array.isArray(currentUserPermissions) && currentUserPermissions.includes(section));
@@ -799,6 +828,62 @@ function startUtilisateursSync(){
       renderUtilisateursTbody();
     }
   }, err=>{ console.error('Erreur de synchro Firebase (utilisateurs)', err); });
+}
+
+/* ---------- Synchro générique pour les autres collections ---------- */
+function startCollectionSync(dbKey, ref, onChange){
+  if(!fbEnabled || !ref) return;
+  let firstSnapshot = true;
+  ref.on('value', snapshot=>{
+    const val = snapshot.val() || {};
+    const remoteList = Object.keys(val).map(id=>({...val[id], id}));
+    if(firstSnapshot){
+      firstSnapshot = false;
+      if(remoteList.length===0 && (DB[dbKey]||[]).length>0){
+        DB[dbKey].forEach(item=>{
+          const idLocal = item.id || ref.push().key;
+          ref.child(idLocal).set({...item, id:idLocal}).catch(e=>console.error('Envoi initial '+dbKey+' échoué', e));
+        });
+        return;
+      }
+    }
+    DB[dbKey] = remoteList;
+    saveDB();
+    try{ onChange && onChange(); }catch(e){ console.error('Erreur de ré-affichage après synchro '+dbKey, e); }
+  }, err=>{ console.error('Erreur de synchro Firebase ('+dbKey+')', err); });
+}
+function startAllCollectionsSync(){
+  const contentEl = ()=>document.getElementById('content');
+  startCollectionSync('adhesions', fbAdhesionsRef, ()=>{
+    if(currentSection==='adhesions') renderAdhesions(contentEl());
+    if(currentSection==='dashboard') renderDashboard(contentEl());
+  });
+  startCollectionSync('cotisations', fbCotisationsRef, ()=>{
+    if(currentSection==='cotisations' && document.getElementById('cotis-tbody')) renderCotisTbody();
+    if(currentSection==='dashboard') renderDashboard(contentEl());
+  });
+  startCollectionSync('cotisationsSpeciales', fbSpecialesRef, ()=>{
+    if(currentSection==='speciales' && document.getElementById('spec-tbody')) renderSpecTbody();
+  });
+  startCollectionSync('dons', fbDonsRef, ()=>{
+    if(currentSection==='dons' && document.getElementById('dons-tbody')) renderDonsTbody();
+    if(currentSection==='dashboard') renderDashboard(contentEl());
+  });
+  startCollectionSync('depenses', fbDepensesRef, ()=>{
+    if(currentSection==='depenses' && document.getElementById('dep-tbody')) renderDepTbody();
+    if(currentSection==='dashboard') renderDashboard(contentEl());
+  });
+  startCollectionSync('bureau', fbBureauRef, ()=>{
+    if(currentSection==='bureau' && document.getElementById('bureau-tbody')) renderBureauTbody();
+    if(currentSection==='dashboard') renderDashboard(contentEl());
+  });
+  startCollectionSync('evenements', fbEvenementsRef, ()=>{
+    if(currentSection==='evenements' && document.getElementById('evenements-tbody')) renderEvenementsTbody();
+    if(currentSection==='dashboard') renderDashboard(contentEl());
+  });
+  startCollectionSync('reunions', fbReunionsRef, ()=>{
+    if(currentSection==='reunions' && document.getElementById('reunions-tbody')) renderReunionsTbody();
+  });
 }
 
 
@@ -1695,6 +1780,7 @@ function defaultDB(){
       montantAdhesion:2500,
       cotisationPro:1000,
       cotisationEtudiant:500,
+      indicatifPays:"+223",
       devise:"FCFA",
       soldeInitial:0,
       pinLock:"",
@@ -1770,7 +1856,7 @@ const TITLES = {
   dashboard:'Tableau de bord', membres:'Membres', bureau:'Bureau exécutif', finances:'Finances',
   adhesions:'Adhésions', cotisations:'Cotisations mensuelles', speciales:'Cotisations spéciales',
   dons:'Dons', depenses:'Dépenses', badges:'Badges membres',
-  reunions:'Réunions & Procès-verbaux', evenements:'Événements',
+  reunions:'Réunions & Procès-verbaux', evenements:'Événements', communication:'Communication',
   statistiques:'Statistiques', journal:'Journal d\'activité',
   rapports:'Rapports', parametres:'Paramètres'
 };
@@ -1778,6 +1864,7 @@ const RENDERERS = {
   dashboard:renderDashboard, membres:renderMembres, bureau:renderBureau, finances:renderFinances,
   adhesions:renderAdhesions, cotisations:renderCotisations, speciales:renderSpeciales, dons:renderDons,
   depenses:renderDepenses, badges:renderBadges, reunions:renderReunions, evenements:renderEvenements,
+  communication:renderCommunication,
   statistiques:renderStatistiques, journal:renderJournal,
   rapports:renderRapports, parametres:renderParametres
 };
@@ -2666,8 +2753,15 @@ function saveBureau(id){
   let poste = document.getElementById('fb-poste').value;
   if(poste==='Autre'){ poste = document.getElementById('fb-poste-custom').value.trim() || 'Autre'; }
   const data = { poste, membreId, depuis: document.getElementById('fb-depuis').value || todayISO(), mandat: document.getElementById('fb-mandat').value.trim() };
-  if(id){ Object.assign(DB.bureau.find(x=>x.id===id), data); }
-  else{ DB.bureau.push({id:uid('BUR'), ordre:DB.bureau.length, ...data}); }
+  if(id){
+    Object.assign(DB.bureau.find(x=>x.id===id), data);
+    if(fbEnabled){ fbBureauRef.child(id).update(data).catch(e=>console.error('Sync Firebase (bureau) échouée', e)); }
+  }else{
+    const newId = fbEnabled ? fbBureauRef.push().key : uid('BUR');
+    const item = {id:newId, ordre:DB.bureau.length, ...data};
+    DB.bureau.push(item);
+    if(fbEnabled){ fbBureauRef.child(newId).set(item).catch(e=>console.error('Sync Firebase (bureau) échouée', e)); }
+  }
   logActivity('Bureau exécutif modifié', poste+' — '+nomComplet(getMembre(membreId)));
   saveDB(); closeModal(); navigate('bureau');
 }
@@ -2676,6 +2770,7 @@ function supprimerBureau(id){
   if(!confirm('Retirer ce membre du bureau ?')) return;
   const b = DB.bureau.find(x=>x.id===id);
   DB.bureau = DB.bureau.filter(b=>b.id!==id);
+  if(fbEnabled){ fbBureauRef.child(id).remove().catch(e=>console.error('Sync Firebase (suppr. bureau) échouée', e)); }
   if(b) logActivity('Retrait du bureau exécutif', b.poste+' — '+nomComplet(getMembre(b.membreId)));
   saveDB(); renderBureauTbody();
 }
@@ -2836,7 +2931,10 @@ function saveAdhesion(membreId){
   if(blockIfNoPermission('adhesions')) return;
   const montant = Number(document.getElementById('fa-montant').value)||0;
   const date = document.getElementById('fa-date').value || todayISO();
-  DB.adhesions.push({id:uid('ADH'), membreId, montant, date});
+  const newId = fbEnabled ? fbAdhesionsRef.push().key : uid('ADH');
+  const item = {id:newId, membreId, montant, date};
+  DB.adhesions.push(item);
+  if(fbEnabled){ fbAdhesionsRef.child(newId).set(item).catch(e=>console.error('Sync Firebase (adhésion) échouée', e)); }
   logActivity('Adhésion enregistrée', nomComplet(getMembre(membreId))+' — '+fmtMoney(montant));
   saveDB(); closeModal(); navigate('adhesions');
 }
@@ -2960,16 +3058,22 @@ function saveCotisation(){
   if(existant){
     if(!confirm('Ce membre a déjà une cotisation enregistrée pour cette période. Remplacer ?')) return;
     Object.assign(existant, {montant, date, modePaiement});
+    if(fbEnabled){ fbCotisationsRef.child(existant.id).update({montant, date, modePaiement}).catch(e=>console.error('Sync Firebase (cotisation) échouée', e)); }
   }else{
-    DB.cotisations.push({id:uid('COT'), membreId, mois, annee, montant, date, modePaiement});
+    const newId = fbEnabled ? fbCotisationsRef.push().key : uid('COT');
+    const item = {id:newId, membreId, mois, annee, montant, date, modePaiement};
+    DB.cotisations.push(item);
+    if(fbEnabled){ fbCotisationsRef.child(newId).set(item).catch(e=>console.error('Sync Firebase (cotisation) échouée', e)); }
   }
   logActivity('Cotisation encaissée', nomComplet(getMembre(membreId))+' — '+MOIS[mois-1]+' '+annee+' — '+fmtMoney(montant));
   saveDB(); closeModal(); navigate('cotisations');
 }
 function annulerCotisation(id){
+  if(blockIfNoPermission('cotisations')) return;
   if(!confirm('Annuler ce paiement de cotisation ?')) return;
   const c = DB.cotisations.find(x=>x.id===id);
   DB.cotisations = DB.cotisations.filter(c=>c.id!==id);
+  if(fbEnabled){ fbCotisationsRef.child(id).remove().catch(e=>console.error('Sync Firebase (suppr. cotisation) échouée', e)); }
   if(c) logActivity('Cotisation annulée', nomComplet(getMembre(c.membreId))+' — '+MOIS[c.mois-1]+' '+c.annee);
   saveDB(); renderCotisTbody();
 }
@@ -3049,7 +3153,10 @@ function saveSpeciale(){
   const motif = document.getElementById('fs-motif').value.trim();
   const date = document.getElementById('fs-date').value || todayISO();
   if(!membreId || !montant){ alert('Membre et montant sont obligatoires.'); return; }
-  DB.cotisationsSpeciales.push({id:uid('SPE'), membreId, annee, montant, motif, date});
+  const newId = fbEnabled ? fbSpecialesRef.push().key : uid('SPE');
+  const item = {id:newId, membreId, annee, montant, motif, date};
+  DB.cotisationsSpeciales.push(item);
+  if(fbEnabled){ fbSpecialesRef.child(newId).set(item).catch(e=>console.error('Sync Firebase (cotis. spéciale) échouée', e)); }
   logActivity('Cotisation spéciale enregistrée', nomComplet(getMembre(membreId))+' — '+fmtMoney(montant));
   saveDB(); closeModal(); navigate('speciales');
 }
@@ -3058,6 +3165,7 @@ function supprimerSpeciale(id){
   if(!confirm('Supprimer cette cotisation spéciale ?')) return;
   const c = DB.cotisationsSpeciales.find(x=>x.id===id);
   DB.cotisationsSpeciales = DB.cotisationsSpeciales.filter(c=>c.id!==id);
+  if(fbEnabled){ fbSpecialesRef.child(id).remove().catch(e=>console.error('Sync Firebase (suppr. spéciale) échouée', e)); }
   if(c) logActivity('Cotisation spéciale supprimée', nomComplet(getMembre(c.membreId)));
   saveDB(); renderSpecTbody();
 }
@@ -3135,7 +3243,10 @@ function saveDon(){
   const motif = document.getElementById('fd-motif').value.trim();
   const modePaiement = document.getElementById('fd-mode').value;
   if(!donateur || !montant){ alert('Le nom du donateur et le montant sont obligatoires.'); return; }
-  DB.dons.push({id:uid('DON'), membreId, donateur, montant, date, motif, modePaiement});
+  const newId = fbEnabled ? fbDonsRef.push().key : uid('DON');
+  const item = {id:newId, membreId, donateur, montant, date, motif, modePaiement};
+  DB.dons.push(item);
+  if(fbEnabled){ fbDonsRef.child(newId).set(item).catch(e=>console.error('Sync Firebase (don) échouée', e)); }
   logActivity('Don enregistré', donateur+' — '+fmtMoney(montant));
   saveDB(); closeModal(); navigate('dons');
 }
@@ -3144,6 +3255,7 @@ function supprimerDon(id){
   if(!confirm('Supprimer ce don ?')) return;
   const d = DB.dons.find(x=>x.id===id);
   DB.dons = DB.dons.filter(d=>d.id!==id);
+  if(fbEnabled){ fbDonsRef.child(id).remove().catch(e=>console.error('Sync Firebase (suppr. don) échouée', e)); }
   if(d) logActivity('Don supprimé', d.donateur);
   saveDB(); renderDonsTbody();
 }
@@ -3242,8 +3354,15 @@ function saveDepense(id){
     beneficiaire: document.getElementById('fp-beneficiaire').value.trim(),
     justificatif: formDepensePhotoData
   };
-  if(id){ Object.assign(DB.depenses.find(x=>x.id===id), data); }
-  else{ DB.depenses.push({id:uid('DEP'), ...data}); }
+  if(id){
+    Object.assign(DB.depenses.find(x=>x.id===id), data);
+    if(fbEnabled){ fbDepensesRef.child(id).update(data).catch(e=>console.error('Sync Firebase (dépense) échouée', e)); }
+  }else{
+    const newId = fbEnabled ? fbDepensesRef.push().key : uid('DEP');
+    const item = {id:newId, ...data};
+    DB.depenses.push(item);
+    if(fbEnabled){ fbDepensesRef.child(newId).set(item).catch(e=>console.error('Sync Firebase (dépense) échouée', e)); }
+  }
   logActivity(id?'Dépense modifiée':'Dépense enregistrée', libelle+' — '+fmtMoney(montant));
   saveDB(); closeModal(); navigate('depenses');
 }
@@ -3252,6 +3371,7 @@ function supprimerDepense(id){
   if(!confirm('Supprimer cette dépense ?')) return;
   const d = DB.depenses.find(x=>x.id===id);
   DB.depenses = DB.depenses.filter(d=>d.id!==id);
+  if(fbEnabled){ fbDepensesRef.child(id).remove().catch(e=>console.error('Sync Firebase (suppr. dépense) échouée', e)); }
   if(d) logActivity('Dépense supprimée', d.libelle);
   saveDB(); renderDepTbody();
 }
@@ -3263,6 +3383,231 @@ function exportDepensesCSV(){
 /* =========================================================
    BADGES
    ========================================================= */
+/* =========================================================
+   COMMUNICATION (SMS / email groupés)
+   ========================================================= */
+let commFilter = { type:'', statut:'actif', impaye:'' };
+let commSelected = null; /* Set d'ids sélectionnés ; null = pas encore initialisé */
+
+function commDestinataires(){
+  const now = new Date(); const curMonth = now.getMonth()+1, curYear = now.getFullYear();
+  return DB.membres.filter(m=>{
+    if(commFilter.type && m.typeMembre!==commFilter.type) return false;
+    if(commFilter.statut && m.statut!==commFilter.statut) return false;
+    if(commFilter.impaye==='impaye' && aPayeCotisation(m.id, curMonth, curYear)) return false;
+    if(commFilter.impaye==='paye' && !aPayeCotisation(m.id, curMonth, curYear)) return false;
+    return true;
+  }).sort((a,b)=>nomComplet(a).localeCompare(nomComplet(b)));
+}
+
+function renderCommunication(container){
+  if(commSelected===null){ commSelected = new Set(commDestinataires().map(m=>m.id)); }
+  container.innerHTML = `
+    <p class="section-desc">Préparez un message pour un groupe de membres. L'application ne peut pas envoyer les SMS/emails elle-même (pas de serveur) — elle ouvre votre appli mail, ou prépare le texte et les contacts à coller dans votre appli SMS/WhatsApp.</p>
+
+    <div class="panel">
+      <h3>1. Choisir les destinataires</h3>
+      <div class="toolbar">
+        <select id="comm-type" onchange="commUpdateFilter()">
+          <option value="">Tous les types</option>
+          <option value="pro">Professionnels</option>
+          <option value="etudiant">Étudiants</option>
+        </select>
+        <select id="comm-statut" onchange="commUpdateFilter()">
+          <option value="actif" selected>Membres actifs</option>
+          <option value="">Tous les statuts</option>
+          <option value="inactif">Inactifs</option>
+        </select>
+        <select id="comm-impaye" onchange="commUpdateFilter()">
+          <option value="">Cotisation : peu importe</option>
+          <option value="impaye">Cotisation du mois impayée</option>
+          <option value="paye">Cotisation du mois payée</option>
+        </select>
+        <div class="spacer"></div>
+        <button class="btn btn-secondary" onclick="commSelectAll(true)">Tout cocher</button>
+        <button class="btn btn-secondary" onclick="commSelectAll(false)">Tout décocher</button>
+      </div>
+      <div id="comm-liste"></div>
+    </div>
+
+    <div class="panel">
+      <h3>2. Rédiger le message</h3>
+      <div class="form-grid">
+        <div class="field full"><label>Objet (pour l'email uniquement)</label><input id="comm-objet" placeholder="Ex. Rappel cotisation ${MOIS[new Date().getMonth()]}"></div>
+        <div class="field full"><label>Message</label><textarea id="comm-corps" rows="6" placeholder="Ex. Bonjour, nous vous rappelons que votre cotisation du mois est en attente. Merci de régulariser dès que possible. — ${esc(nomAssociationLong())}"></textarea></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>3. Envoyer</h3>
+      <div id="comm-compte" class="section-desc" style="margin-top:0;"></div>
+      <div style="display:flex; gap:10px; flex-wrap:wrap;">
+        <button class="btn btn-primary" onclick="commEnvoyerEmail()">📧 Ouvrir dans l'appli email</button>
+        <button class="btn btn-secondary" onclick="commCopierEmails()">📋 Copier les emails</button>
+      </div>
+      <p class="section-desc">Par email uniquement, l'envoi groupé fonctionne en un clic. Pour SMS/WhatsApp, ces plateformes n'autorisent pas l'envoi groupé automatique depuis une page web — vous devez envoyer à chaque personne individuellement (mais le message est déjà écrit, un tap suffit par personne) :</p>
+      <button class="btn btn-secondary" onclick="commEnvoiIndividuel()">📲 Envoyer un par un (SMS / WhatsApp)</button>
+      <button class="btn btn-secondary" onclick="commSmsGroupe()">👥 Ouvrir en SMS groupé</button>
+      <button class="btn btn-secondary" onclick="commCopierMessage()">📋 Copier le message (pour coller dans un groupe WhatsApp)</button>
+      <p class="section-desc" style="margin:8px 0 0;">⚠️ Le SMS groupé s'ouvre différemment selon les téléphones (vrai groupe ou conversations séparées). Pour un groupe WhatsApp déjà créé, WhatsApp n'autorise aucune appli externe à y publier automatiquement — copiez le message et collez-le vous-même dans le groupe.</p>
+      <p class="section-desc" style="margin:10px 0 0;">Indicatif pays pour WhatsApp : <input id="comm-indicatif" value="${esc(DB.parametres.indicatifPays||'+223')}" style="width:70px; display:inline-block; padding:3px 6px;" onchange="DB.parametres.indicatifPays=this.value.trim(); saveDB();"> <span style="color:#6b7280;">(+223 = Mali — à corriger si besoin)</span></p>
+    </div>
+  `;
+  renderCommListe();
+}
+
+function commUpdateFilter(){
+  commFilter.type = document.getElementById('comm-type').value;
+  commFilter.statut = document.getElementById('comm-statut').value;
+  commFilter.impaye = document.getElementById('comm-impaye').value;
+  commSelected = new Set(commDestinataires().map(m=>m.id));
+  renderCommListe();
+}
+function commSelectAll(val){
+  const list = commDestinataires();
+  if(val){ list.forEach(m=>commSelected.add(m.id)); }
+  else{ list.forEach(m=>commSelected.delete(m.id)); }
+  renderCommListe();
+}
+function commToggle(id){
+  if(commSelected.has(id)) commSelected.delete(id); else commSelected.add(id);
+  renderCommListe(true);
+}
+function renderCommListe(skipListRebuild){
+  const list = commDestinataires();
+  if(!skipListRebuild){
+    const el = document.getElementById('comm-liste');
+    if(el){
+      el.innerHTML = `
+        <div class="table-wrap">
+          <table><thead><tr><th style="width:36px;"></th><th>Nom</th><th>Téléphone</th><th>Email</th></tr></thead>
+          <tbody>
+            ${list.length ? list.map(m=>`
+              <tr>
+                <td><input type="checkbox" ${commSelected.has(m.id)?'checked':''} onchange="commToggle('${m.id}')"></td>
+                <td>${esc(nomComplet(m))}</td>
+                <td>${esc(m.telephone||'—')}</td>
+                <td>${esc(m.email||'—')}</td>
+              </tr>`).join('') : '<tr class="empty-row"><td colspan="4">Aucun membre ne correspond à ces filtres</td></tr>'}
+          </tbody></table>
+        </div>`;
+    }
+  }
+  const compte = document.getElementById('comm-compte');
+  if(compte){
+    const selMembres = DB.membres.filter(m=>commSelected.has(m.id));
+    const avecEmail = selMembres.filter(m=>m.email).length;
+    const avecTel = selMembres.filter(m=>m.telephone).length;
+    compte.innerHTML = `<strong>${selMembres.length}</strong> destinataire(s) sélectionné(s) — ${avecEmail} avec email, ${avecTel} avec téléphone.`
+      + (selMembres.length - avecEmail > 0 ? `<br><span style="color:#b45309;">${selMembres.length-avecEmail} n'ont pas d'email enregistré et ne recevront pas le message par ce canal.</span>` : '')
+      + (selMembres.length - avecTel > 0 ? `<br><span style="color:#b45309;">${selMembres.length-avecTel} n'ont pas de téléphone enregistré.</span>` : '');
+  }
+}
+function commGetSelection(){
+  return DB.membres.filter(m=>commSelected && commSelected.has(m.id));
+}
+function commEnvoyerEmail(){
+  if(blockIfNoPermission('communication')) return;
+  const sel = commGetSelection().filter(m=>m.email);
+  if(!sel.length){ alert("Aucun destinataire sélectionné n'a d'email enregistré."); return; }
+  const objet = document.getElementById('comm-objet').value.trim();
+  const corps = document.getElementById('comm-corps').value.trim();
+  if(!corps){ alert('Écrivez un message avant d\'envoyer.'); return; }
+  const bcc = sel.map(m=>m.email).join(',');
+  const url = `mailto:?bcc=${encodeURIComponent(bcc)}&subject=${encodeURIComponent(objet)}&body=${encodeURIComponent(corps)}`;
+  if(url.length > 1900){ alert("La liste est trop longue pour ouvrir directement l'appli mail. Utilisez plutôt \"Copier les emails\" puis collez-les manuellement en Cci."); return; }
+  logActivity('Communication envoyée (email)', sel.length+' destinataire(s)');
+  window.location.href = url;
+}
+function commShowCopyModal(title, txt, instructions){
+  const body = `
+    <p class="section-desc" style="margin-top:0;">${instructions}</p>
+    <textarea id="comm-copy-text" readonly rows="4" style="width:100%; box-sizing:border-box; font-family:monospace; font-size:13px; padding:10px; border:1px solid var(--border); border-radius:8px;">${esc(txt)}</textarea>
+    <p class="section-desc" style="margin-bottom:0;">Si le bouton ne fonctionne pas sur ton téléphone : appuie sur le texte ci-dessus, choisis <strong>"Tout sélectionner"</strong> puis <strong>"Copier"</strong> dans le menu qui apparaît.</p>
+    <div class="form-actions">
+      <button class="btn btn-secondary" onclick="closeModal()">Fermer</button>
+      <button class="btn btn-primary" onclick="commTryCopyFromModal()">📋 Copier</button>
+    </div>`;
+  openModal(title, body, (root)=>{
+    const ta = root.querySelector('#comm-copy-text');
+    ta.addEventListener('click', ()=>{ ta.focus(); ta.select(); });
+  });
+}
+function commTryCopyFromModal(){
+  const ta = document.getElementById('comm-copy-text');
+  ta.focus(); ta.select();
+  navigator.clipboard.writeText(ta.value).then(()=>{
+    alert('Copié dans le presse-papier ✓');
+  }).catch(()=>{
+    document.execCommand('copy');
+  });
+}
+function commCopierEmails(){
+  if(blockIfNoPermission('communication')) return;
+  const sel = commGetSelection().filter(m=>m.email);
+  if(!sel.length){ alert("Aucun destinataire sélectionné n'a d'email enregistré."); return; }
+  const txt = sel.map(m=>m.email).join(', ');
+  logActivity('Communication préparée (emails copiés)', sel.length+' destinataire(s)');
+  commShowCopyModal(sel.length+' email(s)', txt, "Collez ces adresses en copie cachée (Cci/BCC) dans votre appli mail.");
+}
+function commCopierTelephones(){
+  if(blockIfNoPermission('communication')) return;
+  const sel = commGetSelection().filter(m=>m.telephone);
+  if(!sel.length){ alert("Aucun destinataire sélectionné n'a de téléphone enregistré."); return; }
+  const txt = sel.map(m=>m.telephone).join(', ');
+  logActivity('Communication préparée (téléphones copiés)', sel.length+' destinataire(s)');
+  commShowCopyModal(sel.length+' numéro(s)', txt, "Collez ces numéros dans un nouveau message groupé (SMS ou WhatsApp).");
+}
+function commEnvoiIndividuel(){
+  if(blockIfNoPermission('communication')) return;
+  const sel = commGetSelection().filter(m=>m.telephone);
+  if(!sel.length){ alert("Aucun destinataire sélectionné n'a de téléphone enregistré."); return; }
+  const corps = document.getElementById('comm-corps').value.trim();
+  if(!corps){ alert('Écrivez un message avant de continuer (section 2).'); return; }
+  const indicatif = (DB.parametres.indicatifPays||'+223').replace(/\D/g,'');
+  const body = `
+    <p class="section-desc" style="margin-top:0;">Cliquez sur SMS ou WhatsApp pour chaque personne — le message est déjà prêt, il ne reste qu'à appuyer sur envoyer dans l'appli qui s'ouvre. Une fois envoyé, passez au suivant.</p>
+    <div class="table-wrap">
+      <table><thead><tr><th>Membre</th><th>Téléphone</th><th>Actions</th></tr></thead>
+      <tbody>
+        ${sel.map(m=>{
+          const telClean = (m.telephone||'').replace(/\D/g,'');
+          const smsUrl = `sms:${m.telephone}?body=${encodeURIComponent(corps)}`;
+          const waUrl = `https://wa.me/${indicatif}${telClean}?text=${encodeURIComponent(corps)}`;
+          return `<tr>
+            <td>${esc(nomComplet(m))}</td>
+            <td>${esc(m.telephone)}</td>
+            <td>
+              <a class="btn btn-secondary btn-sm" href="${smsUrl}" onclick="logActivity('Communication (SMS)','${esc(nomComplet(m))}')">💬 SMS</a>
+              <a class="btn btn-secondary btn-sm" href="${waUrl}" target="_blank" rel="noopener" onclick="logActivity('Communication (WhatsApp)','${esc(nomComplet(m))}')">🟢 WhatsApp</a>
+            </td>
+          </tr>`;
+        }).join('')}
+      </tbody></table>
+    </div>
+    <div class="form-actions"><button class="btn btn-secondary" onclick="closeModal()">Fermer</button></div>
+  `;
+  openModal('Envoi individuel — '+sel.length+' membre(s)', body);
+}
+function commSmsGroupe(){
+  if(blockIfNoPermission('communication')) return;
+  const sel = commGetSelection().filter(m=>m.telephone);
+  if(!sel.length){ alert("Aucun destinataire sélectionné n'a de téléphone enregistré."); return; }
+  const corps = document.getElementById('comm-corps').value.trim();
+  if(!corps){ alert('Écrivez un message avant de continuer (section 2).'); return; }
+  const numeros = sel.map(m=>m.telephone).join(',');
+  const url = `sms:${numeros}?body=${encodeURIComponent(corps)}`;
+  logActivity('Communication (SMS groupé)', sel.length+' destinataire(s)');
+  window.location.href = url;
+}
+function commCopierMessage(){
+  if(blockIfNoPermission('communication')) return;
+  const corps = document.getElementById('comm-corps').value.trim();
+  if(!corps){ alert('Écrivez un message avant de le copier (section 2).'); return; }
+  logActivity('Communication préparée (message copié)', '');
+  commShowCopyModal('Message à coller', corps, "Copiez ce message puis collez-le vous-même dans votre groupe WhatsApp (ou tout autre groupe) — WhatsApp n'autorise aucune appli externe à publier automatiquement dans un groupe.");
+}
+
 function renderBadges(container){
   const options = DB.membres.map(m=>`<option value="${m.id}">${esc(nomComplet(m))} — ${esc(m.matricule)}</option>`).join('');
   const model = window._badgeModel || 'a';
@@ -3600,8 +3945,12 @@ function saveReunion(id){
   };
   if(id){
     Object.assign(DB.reunions.find(x=>x.id===id), data);
+    if(fbEnabled){ fbReunionsRef.child(id).update(data).catch(e=>console.error('Sync Firebase (réunion) échouée', e)); }
   }else{
-    DB.reunions.push({id:uid('REU'), ...data});
+    const newId = fbEnabled ? fbReunionsRef.push().key : uid('REU');
+    const item = {id:newId, ...data};
+    DB.reunions.push(item);
+    if(fbEnabled){ fbReunionsRef.child(newId).set(item).catch(e=>console.error('Sync Firebase (réunion) échouée', e)); }
   }
   logActivity(id?'Réunion modifiée':'Réunion créée', titre);
   saveDB(); closeModal(); navigate('reunions');
@@ -3612,6 +3961,7 @@ function supprimerReunion(id){
   if(!confirm('Supprimer cette réunion et son procès-verbal ?')) return;
   const r = DB.reunions.find(x=>x.id===id);
   DB.reunions = DB.reunions.filter(r=>r.id!==id);
+  if(fbEnabled){ fbReunionsRef.child(id).remove().catch(e=>console.error('Sync Firebase (suppr. réunion) échouée', e)); }
   if(r) logActivity('Réunion supprimée', r.titre);
   saveDB(); renderReunionsTbody();
 }
@@ -3742,8 +4092,15 @@ function saveEvenement(id){
     statut: document.getElementById('fe-statut').value,
     description: document.getElementById('fe-description').value.trim()
   };
-  if(id){ Object.assign(DB.evenements.find(x=>x.id===id), data); }
-  else{ DB.evenements.push({id:uid('EVT'), ...data}); }
+  if(id){
+    Object.assign(DB.evenements.find(x=>x.id===id), data);
+    if(fbEnabled){ fbEvenementsRef.child(id).update(data).catch(e=>console.error('Sync Firebase (événement) échouée', e)); }
+  }else{
+    const newId = fbEnabled ? fbEvenementsRef.push().key : uid('EVT');
+    const item = {id:newId, ...data};
+    DB.evenements.push(item);
+    if(fbEnabled){ fbEvenementsRef.child(newId).set(item).catch(e=>console.error('Sync Firebase (événement) échouée', e)); }
+  }
   logActivity(id?'Événement modifié':'Événement créé', titre);
   saveDB(); closeModal(); navigate('evenements');
 }
@@ -3752,6 +4109,7 @@ function supprimerEvenement(id){
   if(!confirm('Supprimer cet événement ?')) return;
   const e = DB.evenements.find(x=>x.id===id);
   DB.evenements = DB.evenements.filter(e=>e.id!==id);
+  if(fbEnabled){ fbEvenementsRef.child(id).remove().catch(e=>console.error('Sync Firebase (suppr. événement) échouée', e)); }
   if(e) logActivity('Événement supprimé', e.titre);
   saveDB(); renderEvenementsTbody();
 }
@@ -4729,6 +5087,7 @@ document.addEventListener('DOMContentLoaded', async ()=>{
     await restoreFsHandle();
     startMembresSync();
     startUtilisateursSync();
+    startAllCollectionsSync();
     document.getElementById('brand-name').textContent = DB.parametres.nomAssociation;
     updateBrandLogo();
     updateClock();
@@ -4809,6 +5168,12 @@ function tryUnlock(){
     document.getElementById('lock-pin').value = '';
     document.getElementById('lock-pin').focus();
   }
+}
+
+if('serviceWorker' in navigator){
+  window.addEventListener('load', ()=>{
+    navigator.serviceWorker.register('sw.js').catch(e=>console.error('Service worker non enregistré', e));
+  });
 }
 
 </script>
